@@ -364,63 +364,97 @@ public struct CuckooTable {
         try insertLoop(keywordValuePair: keywordValuePair, remainingEvictionCount: config.maxEvictionCount)
     }
 
+    /// Iterative Cuckoo insertion.
+    ///
+    /// Fixes #176: the previous implementation recursed once per eviction and,
+    /// on exhaustion, called `expand()` which reinserts every entry — each of
+    /// those reinserts started a fresh `insertLoop` with `maxEvictionCount`
+    /// budget, so with `hashFunctionCount: 1` (where cascades don't resolve)
+    /// the call stack grew unboundedly and crashed with SIGBUS on Darwin.
+    ///
+    /// Now: evictions are a `while` loop with a single sliding budget — no
+    /// per-eviction recursion. `expand()` still calls back into `insert()` for
+    /// its bulk reinsertion phase, but each of those goes through this same
+    /// iterative loop, so the only remaining recursion is nested `expand()`
+    /// during expansion — bounded by the geometric growth of the table
+    /// (O(log expansionFactor(final/initial))) rather than by the eviction
+    /// budget × entry count.
     @inlinable
     mutating func insertLoop(keywordValuePair: KeywordValuePair, remainingEvictionCount: Int) throws {
-        if remainingEvictionCount == 0 {
+        var currentPair = keywordValuePair
+        var remaining = remainingEvictionCount
+
+        while true {
+            let keywordHashIndices = HashKeyword.hashIndices(
+                keyword: currentPair.keyword,
+                bucketCount: bucketsPerTable,
+                hashFunctionCount: config.hashFunctionCount).enumerated()
+
+            // Return if the keyword already exists.
+            var alreadyExists = false
+            for (tableIndex, hashIndex) in keywordHashIndices
+                where buckets[index(tableIndex: tableIndex, index: hashIndex)]
+                .contains(where: { existingPair in existingPair.keyword == currentPair.keyword })
+            {
+                alreadyExists = true
+                break
+            }
+            if alreadyExists {
+                return
+            }
+
+            let cuckooBucketEntry = CuckooBucketEntry(keywordValuePair: currentPair)
+
+            // Try to insert if there is an empty slot.
+            var placedInEmptySlot = false
+            for (tableIndex, hashIndex) in keywordHashIndices
+                where buckets[index(tableIndex: tableIndex, index: hashIndex)].canInsert(
+                    value: currentPair.value,
+                    with: config)
+            {
+                buckets[index(tableIndex: tableIndex, index: hashIndex)].append(cuckooBucketEntry)
+                placedInEmptySlot = true
+                break
+            }
+            if placedInEmptySlot {
+                return
+            }
+
+            // No empty slot. Try to evict if we still have budget.
+            if remaining > 0 {
+                let evictIndices = keywordHashIndices.flatMap { tableIndex, bucketIndex in
+                    let actualIndex = index(tableIndex: tableIndex, index: bucketIndex)
+                    return buckets[actualIndex].swapIndices(newValue: currentPair.value, with: config)
+                        .map { evictIndexInBucket in
+                            EvictIndex(bucketIndex: actualIndex, evictIndexInBucket: evictIndexInBucket)
+                        }
+                }
+                if let evictIndex = evictIndices.randomElement(using: &rng) {
+                    let evictedKeywordValuePair = buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket]
+                    buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket] = cuckooBucketEntry
+                    currentPair = evictedKeywordValuePair.keywordValuePair
+                    remaining -= 1
+                    continue // iterate — do not recurse
+                }
+                // No swap candidate: fall through to expand.
+            }
+
+            // Either budget is 0 or no eviction candidate was available. Grow
+            // the table (if allowed) and retry `currentPair` with a fresh budget.
             switch config.bucketCount {
             case .allowExpansion:
                 try expand()
-                try insert(keywordValuePair)
+                remaining = config.maxEvictionCount
+                continue
             default:
                 throw PirError
                     .failedToConstructCuckooTable(
                         """
-                        Unable to insert value with keyword \(keywordValuePair.keyword) \
+                        Unable to insert value with keyword \(currentPair.keyword) \
                         into table with \(entryCount) entries. \
                         Consider setting `allowExpansion` or increasing `bucketCount`.
                         """)
             }
-        }
-        let keywordHashIndices = HashKeyword.hashIndices(
-            keyword: keywordValuePair.keyword,
-            bucketCount: bucketsPerTable,
-            hashFunctionCount: config.hashFunctionCount).enumerated()
-
-        // return if the keyword already exists
-        for (tableIndex, hashIndex) in keywordHashIndices
-            where buckets[index(tableIndex: tableIndex, index: hashIndex)]
-            .contains(where: { existingPair in existingPair.keyword == keywordValuePair.keyword })
-        {
-            return
-        }
-
-        let cuckooBucketEntry = CuckooBucketEntry(keywordValuePair: keywordValuePair)
-        // try to insert if there is an empty slot
-        for (tableIndex, hashIndex) in keywordHashIndices
-            where buckets[index(tableIndex: tableIndex, index: hashIndex)].canInsert(
-                value: keywordValuePair.value,
-                with: config)
-        {
-            buckets[index(tableIndex: tableIndex, index: hashIndex)].append(cuckooBucketEntry)
-            return
-        }
-
-        // try to evict if it's full
-        let evictIndices = keywordHashIndices.flatMap { tableIndex, bucketIndex in
-            let actualIndex = index(tableIndex: tableIndex, index: bucketIndex)
-            return buckets[actualIndex].swapIndices(newValue: keywordValuePair.value, with: config)
-                .map { evictIndexInBucket in
-                    EvictIndex(bucketIndex: actualIndex, evictIndexInBucket: evictIndexInBucket)
-                }
-        }
-        if let evictIndex = evictIndices.randomElement(using: &rng) {
-            let evictedKeywordValuePair = buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket]
-            buckets[evictIndex.bucketIndex][evictIndex.evictIndexInBucket] = cuckooBucketEntry
-            try insertLoop(
-                keywordValuePair: evictedKeywordValuePair.keywordValuePair,
-                remainingEvictionCount: remainingEvictionCount - 1)
-        } else {
-            try expand()
         }
     }
 

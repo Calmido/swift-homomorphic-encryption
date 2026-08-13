@@ -154,4 +154,33 @@ struct CuckooTableTests {
             #expect(bucket.slots.count <= slotCount)
         }
     }
+
+    /// Regression test for #176 — `CuckooTable.insertLoop` used to recurse per eviction
+    /// and, on exhausting the budget, called `expand()` which reinserted every existing
+    /// entry via a *fresh* `insertLoop(maxEvictionCount)`. With `hashFunctionCount: 1`
+    /// (where each keyword has exactly one legal slot, so eviction chains almost never
+    /// resolve) the call stack grew unboundedly and crashed with SIGBUS on Darwin — not
+    /// a `PirError`, an actual stack-overflow signal.
+    ///
+    /// Apple's own `keywordPirMulPir1HashFunction` test in `TestUtilities` uses 100 rows
+    /// with `maxSerializedBucketSize: 200` (values are ~5 bytes), so buckets have many
+    /// slots and the pathological case never materialises. This test mirrors a real
+    /// production workload — 100 rows × ~3244-byte values with a tight bucket budget —
+    /// which fills a bucket after 1–2 entries and forces the eviction cascade that
+    /// used to detonate.
+    @Test
+    func insertLoopDoesNotStackOverflowWithSingleHash() throws {
+        // Values sized to what a real KeywordPirServer.process call sees on our workload.
+        let valueSize = 3244
+        let testDatabase = PirTestUtils.randomKeywordPirDatabase(rowCount: 100, valueSize: valueSize)
+        let config = try CuckooTableConfig(
+            hashFunctionCount: 1,
+            maxEvictionCount: 100,
+            maxSerializedBucketSize: valueSize + 100,
+            bucketCount: .allowExpansion(expansionFactor: 1.1, targetLoadFactor: 0.9))
+        // Must complete without SIGBUS. Prior to the iterative rewrite, this call
+        // crashed the whole test process (no throw, no `PirError`).
+        let cuckooTable = try CuckooTable(config: config, database: testDatabase)
+        #expect(cuckooTable.entryCount == testDatabase.count)
+    }
 }
