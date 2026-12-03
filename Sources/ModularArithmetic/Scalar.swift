@@ -491,10 +491,6 @@ extension UInt64: DoubleWidthType {
     public typealias Scalar = UInt32
 }
 
-extension UInt128: DoubleWidthType {
-    public typealias Scalar = UInt64
-}
-
 extension UInt32: CoreScalarType {
     public typealias DoubleWidth = UInt64
     public typealias SignedScalar = Int32

@@ -16,7 +16,7 @@ import Foundation
 
 extension [UInt8] {
     func utf8OrBase64() -> String {
-        if let utf8 = String(validating: self, as: UTF8.self) {
+        if let utf8 = String(bytes: self, encoding: .utf8) {
             "\(utf8) (utf8)"
         } else {
             "\(Data(self).base64EncodedString()) (base64)"

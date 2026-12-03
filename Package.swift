@@ -340,6 +340,7 @@ if enableBenchmarking {
 // Set the minimum macOS version for the package
 #if canImport(Darwin)
 package.platforms = [
-    .macOS(.v15), // Constrained by UInt128 support
+    .macOS(.v15),
+    .iOS(.v17), // `DoubleWidthUInt<UInt64>` in place of Swift's `UInt128`, which needs iOS 18
 ]
 #endif
