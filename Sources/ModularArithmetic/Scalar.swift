@@ -1,4 +1,4 @@
-// Copyright 2024-2025 Apple Inc. and the Swift Homomorphic Encryption project authors
+// Copyright 2024-2026 Apple Inc. and the Swift Homomorphic Encryption project authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -489,10 +489,6 @@ extension Int64: CoreSignedScalarType {
 
 extension UInt64: DoubleWidthType {
     public typealias Scalar = UInt32
-}
-
-extension UInt128: DoubleWidthType {
-    public typealias Scalar = UInt64
 }
 
 extension UInt32: CoreScalarType {
